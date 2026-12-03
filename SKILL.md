@@ -1,6 +1,6 @@
 ---
 name: gowa-whatsapp-skill
-description: Use the GOWA REST API for WhatsApp chats, messages, groups, sends, number checks, same-domain audio transcription, multi-device sessions, webhooks, exhaustive history recovery, and idempotent Twenty CRM archival sync. Prefer direct curl over the WhatsApp Go MCP wrapper. If the current shell cannot resolve the CORS proxy, run the same curl on the Mac via Desktop Commander. On the managed instance, call GET /devices first and select the account that actually contains the target chat; device IDs can change. For Twenty, preserve the current live integration and source-ID granularity; use one generic External Activity per nonempty chat only for an explicitly requested chat-level archival backfill.
+description: Use the GOWA REST API for WhatsApp chats, messages, groups, sends, number checks, same-domain audio transcription, multi-device sessions, webhooks, and exhaustive history recovery. Prefer direct curl over the WhatsApp Go MCP wrapper. If the current shell cannot resolve the CORS proxy, run the same curl on the Mac via Desktop Commander. On the managed instance, call GET /devices first and select the account that actually contains the target chat; device IDs can change.
 ---
 
 # GOWA WhatsApp Skill
@@ -228,6 +228,8 @@ done
 ```
 
 A transport/schema error leaves the scan incomplete. For an exhaustive scan, require emitted unique JIDs to reconcile with the total and report any discrepancy. Use the same total/offset pattern for message history and deduplicate by the observed native message-ID field. Do not silently stop after 100 messages.
+
+If the API's declared message total exceeds the unique rows it returns, inspect the provider's own persistent store when authorized. Recover the missing native IDs, report any remaining exact deficit, and do not fabricate placeholder messages. A successful HTTP response or a chat count is not reconciliation proof.
 
 List only groups:
 
@@ -559,7 +561,7 @@ For "notify me on new messages", the minimum useful filter is:
 WHATSAPP_WEBHOOK_EVENTS=message
 ```
 
-For a practical bot / CRM integration:
+For a practical bot integration:
 
 ```bash
 WHATSAPP_WEBHOOK_EVENTS=message,message.ack,message.reaction,group.participants
@@ -585,47 +587,6 @@ Use both when immediate product handling is required:
    - missed-event recovery
    - manual group inspection
    - sending outbound messages
-
-For low-urgency CRM history, a single daily poll is the leaner route when the
-alternative would invoke AI for every WhatsApp message. Keep the support webhook
-separate, filter provider delivery to `WHATSAPP_WEBHOOK_EVENTS=message`, and do
-not create a second relay merely for CRM archival.
-
-## Twenty CRM archival sync
-
-For an explicitly requested chat-level archival backfill, reuse the existing generic `External Activity` object after checking its live metadata. An existing event-level ingestion workflow may use message-level source IDs; preserve that contract and never silently replace it with chat-level IDs. Do not create a WhatsApp-specific object, one CRM record per message, transcript fields, direction fields, raw-metadata fields, or duplicate Notes.
-
-The historical chat-archive External Activity contract was deliberately small; verify the current schema and source-ID granularity before any mutation:
-
-`sourceId (unique) | name | occurredAt | activityType | sourceLink | Content | Person? | Company? | Opportunity?`
-
-The visible `Content` field has been exposed as `summary` by the API. Inspect live metadata before relying on that API name.
-
-### Lean daily operational sync
-
-Discover the currently active Twenty integration and its live object/workflow contract first; historical Oulang relay notes are not evidence of the current deployment. If a daily chat-archive job is the requested lane, use its existing scheduled/manual path rather than adding a second integration:
-
-1. Page Twenty People once and cache an index of every normalized native phone.
-2. Page GOWA direct chats only (`@s.whatsapp.net`) and discard every chat whose phone is not in that index before any AI call.
-3. For a matched chat with a provider timestamp newer than its checkpoint, read the full conversation and classify the changed batch once. Relevant means a concrete career, commercial, tutoring, investor, rental, partnership, provider, or other professional relationship/action; personal, OTP, promotional, system, group, and spam traffic stays out.
-4. When relevant, upsert exactly one `WHATSAPP` External Activity by `sourceId = gowa:<device>:<jid>`, link the exact Person, store the full chronological rich text, and read back the unique source ID, Person relation, type, URL, and Content.
-5. Advance the checkpoint only after an irrelevant decision or a successful verified upsert. For an initial old-chat seed, read the provider conversation first and store its real boundary IDs; never invent a placeholder ID. Store every provider message ID at the boundary timestamp—not only one "latest" ID—and fetch again on timestamp equality so a late same-time sibling is neither skipped nor replayed forever. A provider/read/AI/CRM failure must remain retryable.
-6. Replay immediately and require zero changed chats, zero AI classifications, zero writes, and zero failures.
-
-The scheduled and manual path must call the same job. A forced/manual run may ignore checkpoints for diagnosis, but must retain source-ID idempotency. This routine lane intentionally excludes unmatched contacts and groups; use the exhaustive backfill below only when the user explicitly requests archival recovery.
-
-### Backfill and upsert rules
-
-1. List every chat page for the confirmed device until the provider pagination total is exhausted.
-2. Read every message page for each chat and deduplicate by native message ID. Skip truly empty chat shells; keep direct, group, and other nonempty chats.
-3. Create or update exactly one External Activity per nonempty chat with `activityType = WHATSAPP` and `sourceId = gowa:<device-slug>:<jid>`.
-4. Store the full chronological history in `Content`. Include timestamp, direction, native message ID, text, and bounded media metadata for each message. Preserve media type, filename, and provider URL when present; do not copy binaries into CRM merely for parity.
-5. Resolve relations only by exact normalized phone/JID or an already-proven source mapping. Link to one Person and, when evidenced, the related Company and Opportunity. Quarantine ambiguous matches instead of choosing by name.
-6. Replay the same chat and prove the External Activity keeps the same Twenty ID, source ID remains unique, content updates in place, and every retrievable provider-message ID appears exactly once.
-
-If the API's declared message total exceeds the unique rows it returns, inspect the provider's own persistent store when authorized. Import recoverable missing native IDs, report any remaining exact deficit, and do not fabricate placeholder messages. A successful HTTP response or imported chat count is not reconciliation proof.
-
-Use native Twenty Messages for email and native CalendarEvents for meetings. External Activity is only the neutral provider-history layer where Twenty has no suitable native object.
 
 ## Media Sending Notes
 
@@ -914,7 +875,6 @@ When asked to do anything with GOWA:
 5. For self-hosted login, multi-device, QR, or app status, inspect the deployed version; use modern `/devices` scoping or confirmed legacy `/app/*?device=...` routes.
 6. If the task is media sending, do not trust the remote image host blindly.
 7. If a route fails, do not invent a new variant. Compare against the verified map first.
-8. When synchronizing to Twenty, preserve the live integration and source-ID granularity. Use one External Activity per nonempty chat only for an explicitly requested chat-level archival backfill, and reconcile every native message ID before claiming completion.
 
 ## Hard Rule
 
@@ -952,7 +912,7 @@ Set D=logged-in device holding the chat; J=full JID; P=international digits; MID
 # gowa "$B/group/info?device_id=$D&group_id=$J"
 # gowa "$B/group/participants?device_id=$D&group_id=$J"
 # jq -n --arg phone "$J" --arg message "$M" '{phone:$phone,message:$message}' | gowa -H 'Content-Type: application/json' --data-binary @- "$B/send/message?device_id=$D"
-Use B/chat normally; to transcribe/read a whole conversation make ONE C/transcribe/chat call (limit max 100, audio rows arrive transcribed) and return the chat; C/transcribe/MID only for one audio. One curl per job: no loops, jq or files unless the data requires it. Stock routes stay unchanged. Derive discoverable values from live reads. People end @s.whatsapp.net; groups end @g.us. Page to total, dedupe IDs, and read the full thread before sending. Scope after /devices. Only authorized sends; no tests. Reconcile uncertain sends before retrying. Read back exact ID/account/recipient/text; acknowledgement is not delivery. Inspect live media/webhook contracts; preserve the existing Twenty integration. Report result and exact gap. EXECUTE NOW.
+Use B/chat normally; to transcribe/read a whole conversation make ONE C/transcribe/chat call (limit max 100, audio rows arrive transcribed) and return the chat; C/transcribe/MID only for one audio. One curl per job: no loops, jq or files unless the data requires it. Stock routes stay unchanged. Derive discoverable values from live reads. People end @s.whatsapp.net; groups end @g.us. Page to total, dedupe IDs, and read the full thread before sending. Scope after /devices. Only authorized sends; no tests. Reconcile uncertain sends before retrying. Read back exact ID/account/recipient/text; acknowledgement is not delivery. Inspect live media/webhook contracts. Report result and exact gap. EXECUTE NOW.
 ```
 
 - 12 October 2026: when op account quota is exhausted and GOWA_BASIC_AUTH is absent, recover current APP_BASIC_AUTH via authorized Coolify GET /api/v1/applications (match exact gowa.megawebs.com) and GET /api/v1/applications/{uuid}/envs; then verify /devices. Verified direct-curl multipart /send/image with phone, caption, image=@local.jpg, compress=false, view_once=false and device_id=sami; separate page-label texts between images were persisted in exact recipient history. Current upstream schema lives at docs/openapi.yaml. Do not reuse device IDs without /devices verification.
